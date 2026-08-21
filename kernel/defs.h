@@ -1,5 +1,5 @@
 #ifdef LAB_MMAP
-typedef unsigned long size_t;
+gtypedef unsigned long size_t;
 typedef long int off_t;
 #endif
 struct buf;
@@ -242,8 +242,3 @@ void            netinit(void);
 void            net_rx(char *buf, int len);
 
 #endif
-
-// add vma handle function
-struct proc;
-struct vma;
-void vmaunmap(struct proc *p, struct vma *vma, uint64 addr, uint64 len);

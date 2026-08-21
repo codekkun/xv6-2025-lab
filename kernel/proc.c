@@ -98,7 +98,6 @@ allocpid()
   pid = nextpid;
   nextpid = nextpid + 1;
   release(&pid_lock);
-
   return pid;
 }
 
@@ -124,7 +123,6 @@ allocproc(void)
 found:
   p->pid = allocpid();
   p->state = USED;
-  p->mmapend = TRAPFRAME;
 
   // Allocate a trapframe page.
   if((p->trapframe = (struct trapframe *)kalloc()) == 0){
@@ -132,6 +130,10 @@ found:
     release(&p->lock);
     return 0;
   }
+
+#ifdef LAB_LOCK
+  p->pincpu = 0;
+#endif
 
   // An empty user page table.
   p->pagetable = proc_pagetable(p);
@@ -147,11 +149,6 @@ found:
   p->context.ra = (uint64)forkret;
   p->context.sp = p->kstack + PGSIZE;
 
-  // init all the vma space
-  for(int i = 0; i < NVMA; i++) {
-    memset(&p->vmas[i], 0, sizeof(p->vmas[i]));
-  }
-
   return p;
 }
 
@@ -166,9 +163,6 @@ freeproc(struct proc *p)
   p->trapframe = 0;
   if(p->pagetable)
     proc_freepagetable(p->pagetable, p->sz);
-  for(int i = 0; i < NVMA; i++) {
-    memset(&p->vmas[i], 0, sizeof(p->vmas[i]));
-  }
   p->pagetable = 0;
   p->sz = 0;
   p->pid = 0;
@@ -178,7 +172,6 @@ freeproc(struct proc *p)
   p->killed = 0;
   p->xstate = 0;
   p->state = UNUSED;
-  p->mmapend = 0;
 }
 
 // Create a user page table for a given process, with no user memory,
@@ -211,6 +204,7 @@ proc_pagetable(struct proc *p)
     uvmfree(pagetable, 0);
     return 0;
   }
+
 
   return pagetable;
 }
@@ -267,21 +261,22 @@ int
 kfork(void)
 {
   int i, pid;
-  struct proc* np;
-  struct proc* p = myproc();
+  struct proc *np;
+  struct proc *p = myproc();
 
   // Allocate process.
-  if((np = allocproc()) == 0) {
+  if((np = allocproc()) == 0){
     return -1;
   }
-
+  
   // Copy user memory from parent to child.
-  if(uvmcopy(p->pagetable, np->pagetable, p->sz) < 0) {
+  if(uvmcopy(p->pagetable, np->pagetable, p->sz) < 0){
     freeproc(np);
     release(&np->lock);
     return -1;
   }
   np->sz = p->sz;
+
 
   // copy saved user registers.
   *(np->trapframe) = *(p->trapframe);
@@ -295,28 +290,19 @@ kfork(void)
       np->ofile[i] = filedup(p->ofile[i]);
   np->cwd = idup(p->cwd);
 
-  np->mmapend = p->mmapend;
-
-  // copy the existing vmas list and invoke the fileup
-  for(i = 0; i < NVMA; i++) {
-    if(p->vmas[i].valid == 1) {
-      np->vmas[i] = p->vmas[i];
-      filedup(np->vmas[i].file);
-    }
-  }
-
   safestrcpy(np->name, p->name, sizeof(p->name));
 
   pid = np->pid;
 
   release(&np->lock);
-
+  
   acquire(&wait_lock);
   np->parent = p;
   release(&wait_lock);
 
   acquire(&np->lock);
   np->state = RUNNABLE;
+
   release(&np->lock);
 
   return pid;
@@ -343,30 +329,21 @@ reparent(struct proc *p)
 void
 kexit(int status)
 {
-  struct proc* p = myproc();
+  struct proc *p = myproc();
 
   if(p == initproc)
     panic("init exiting");
 
   // Close all open files.
-  for(int fd = 0; fd < NOFILE; fd++) {
-    if(p->ofile[fd]) {
-      struct file* f = p->ofile[fd];
+  for(int fd = 0; fd < NOFILE; fd++){
+    if(p->ofile[fd]){
+      struct file *f = p->ofile[fd];
       fileclose(f);
       p->ofile[fd] = 0;
     }
   }
 
-  for(int i = 0; i < NVMA; i++) {
-    if(p->vmas[i].valid == 1) {
-      struct file* f = p->vmas[i].file;
-      vmaunmap(p, &p->vmas[i], p->vmas[i].addr, p->vmas[i].len);
-      fileclose(f);
-      p->vmas[i].file = 0;
-      p->vmas[i].valid = 0;
-    }
-  }
-
+  
   begin_op();
   iput(p->cwd);
   end_op();
@@ -379,7 +356,7 @@ kexit(int status)
 
   // Parent might be sleeping in wait().
   wakeup(p->parent);
-
+  
   acquire(&p->lock);
 
   p->xstate = status;
@@ -464,27 +441,39 @@ scheduler(void)
     intr_on();
     intr_off();
 
-    int found = 0;
+    int nproc = 0;
     for(p = proc; p < &proc[NPROC]; p++) {
       acquire(&p->lock);
+      if(p->state != UNUSED) {
+        nproc++;
+      }
+#ifdef LAB_LOCK
+      if(p->pincpu && p->pincpu != c) {
+        release(&p->lock);
+        continue;
+      }
+#endif
       if(p->state == RUNNABLE) {
         // Switch to chosen process.  It is the process's job
         // to release its lock and then reacquire it
         // before jumping back to us.
         p->state = RUNNING;
         c->proc = p;
+        
         swtch(&c->context, &p->context);
 
         // Process is done running for now.
         // It should have changed its p->state before coming back.
         c->proc = 0;
-        found = 1;
       }
       release(&p->lock);
     }
-    if(found == 0) {
+    if(nproc <= 2) {   // only init and sh exist
       // nothing to run; stop running on this core until an interrupt.
+      intr_on();
+#ifndef LAB_FS
       asm volatile("wfi");
+#endif
     }
   }
 }
@@ -715,3 +704,5 @@ procdump(void)
     printf("\n");
   }
 }
+
+
