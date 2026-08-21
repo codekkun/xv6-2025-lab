@@ -124,6 +124,7 @@ allocproc(void)
 found:
   p->pid = allocpid();
   p->state = USED;
+  p->mmapend = TRAPFRAME;
 
   // Allocate a trapframe page.
   if((p->trapframe = (struct trapframe *)kalloc()) == 0){
@@ -146,6 +147,11 @@ found:
   p->context.ra = (uint64)forkret;
   p->context.sp = p->kstack + PGSIZE;
 
+  // init all the vma space
+  for(int i = 0; i < NVMA; i++) {
+    memset(&p->vmas[i], 0, sizeof(p->vmas[i]));
+  }
+
   return p;
 }
 
@@ -160,6 +166,9 @@ freeproc(struct proc *p)
   p->trapframe = 0;
   if(p->pagetable)
     proc_freepagetable(p->pagetable, p->sz);
+  for(int i = 0; i < NVMA; i++) {
+    memset(&p->vmas[i], 0, sizeof(p->vmas[i]));
+  }
   p->pagetable = 0;
   p->sz = 0;
   p->pid = 0;
@@ -169,6 +178,7 @@ freeproc(struct proc *p)
   p->killed = 0;
   p->xstate = 0;
   p->state = UNUSED;
+  p->mmapend = 0;
 }
 
 // Create a user page table for a given process, with no user memory,
@@ -257,16 +267,16 @@ int
 kfork(void)
 {
   int i, pid;
-  struct proc *np;
-  struct proc *p = myproc();
+  struct proc* np;
+  struct proc* p = myproc();
 
   // Allocate process.
-  if((np = allocproc()) == 0){
+  if((np = allocproc()) == 0) {
     return -1;
   }
 
   // Copy user memory from parent to child.
-  if(uvmcopy(p->pagetable, np->pagetable, p->sz) < 0){
+  if(uvmcopy(p->pagetable, np->pagetable, p->sz) < 0) {
     freeproc(np);
     release(&np->lock);
     return -1;
@@ -284,6 +294,16 @@ kfork(void)
     if(p->ofile[i])
       np->ofile[i] = filedup(p->ofile[i]);
   np->cwd = idup(p->cwd);
+
+  np->mmapend = p->mmapend;
+
+  // copy the existing vmas list and invoke the fileup
+  for(i = 0; i < NVMA; i++) {
+    if(p->vmas[i].valid == 1) {
+      np->vmas[i] = p->vmas[i];
+      filedup(np->vmas[i].file);
+    }
+  }
 
   safestrcpy(np->name, p->name, sizeof(p->name));
 
@@ -323,17 +343,27 @@ reparent(struct proc *p)
 void
 kexit(int status)
 {
-  struct proc *p = myproc();
+  struct proc* p = myproc();
 
   if(p == initproc)
     panic("init exiting");
 
   // Close all open files.
-  for(int fd = 0; fd < NOFILE; fd++){
-    if(p->ofile[fd]){
-      struct file *f = p->ofile[fd];
+  for(int fd = 0; fd < NOFILE; fd++) {
+    if(p->ofile[fd]) {
+      struct file* f = p->ofile[fd];
       fileclose(f);
       p->ofile[fd] = 0;
+    }
+  }
+
+  for(int i = 0; i < NVMA; i++) {
+    if(p->vmas[i].valid == 1) {
+      struct file* f = p->vmas[i].file;
+      vmaunmap(p, &p->vmas[i], p->vmas[i].addr, p->vmas[i].len);
+      fileclose(f);
+      p->vmas[i].file = 0;
+      p->vmas[i].valid = 0;
     }
   }
 
@@ -349,7 +379,7 @@ kexit(int status)
 
   // Parent might be sleeping in wait().
   wakeup(p->parent);
-  
+
   acquire(&p->lock);
 
   p->xstate = status;

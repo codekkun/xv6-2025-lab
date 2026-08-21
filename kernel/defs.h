@@ -1,5 +1,5 @@
 #ifdef LAB_MMAP
-gtypedef unsigned long size_t;
+typedef unsigned long size_t;
 typedef long int off_t;
 #endif
 struct buf;
@@ -122,11 +122,12 @@ void            pop_off(void);
 int             atomic_read4(int *addr);
 #ifdef LAB_LOCK
 void            freelock(struct spinlock*);
+void            initrwlock(struct rwspinlock*);
 void            read_acquire(struct rwspinlock*);
 void            read_release(struct rwspinlock*);
 void            write_acquire(struct rwspinlock*);
 void            write_release(struct rwspinlock*);
-void            rwspinlock_test();
+uint64          sys_rwlktest(void);
 #endif
 
 // sleeplock.c
@@ -241,3 +242,8 @@ void            netinit(void);
 void            net_rx(char *buf, int len);
 
 #endif
+
+// add vma handle function
+struct proc;
+struct vma;
+void vmaunmap(struct proc *p, struct vma *vma, uint64 addr, uint64 len);
