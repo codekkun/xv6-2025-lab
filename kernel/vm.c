@@ -299,26 +299,33 @@ uvmcopy(pagetable_t old, pagetable_t new, uint64 sz)
   pte_t *pte;
   uint64 pa, i;
   uint flags;
-  char *mem;
 
   for(i = 0; i < sz; i += PGSIZE){
     if((pte = walk(old, i, 0)) == 0)
       continue;   // page table entry hasn't been allocated
     if((*pte & PTE_V) == 0)
       continue;   // physical page hasn't been allocated
+    
     pa = PTE2PA(*pte);
     flags = PTE_FLAGS(*pte);
-    if((mem = kalloc()) == 0)
-      goto err;
-    memmove(mem, (char*)pa, PGSIZE);
-    if(mappages(new, i, PGSIZE, (uint64)mem, flags) != 0){
-      kfree(mem);
+
+    if(flags & PTE_W){
+      flags = (flags & ~PTE_W) | PTE_C;
+    }
+
+    // update the flags for parent record
+    *pte = PA2PTE(pa) | flags;
+
+    if(mappages(new, i, PGSIZE, pa, flags) != 0){
       goto err;
     }
+
+    increfcnt((void*)pa);
   }
   return 0;
 
  err:
+  // do the free, but it only cause the counter -1
   uvmunmap(new, 0, i / PGSIZE, 1);
   return -1;
 }
@@ -358,9 +365,15 @@ copyout(pagetable_t pagetable, uint64 dstva, char *src, uint64 len)
     }
 
     pte = walk(pagetable, va0, 0);
-    // forbid copyout over read-only user text pages.
-    if((*pte & PTE_W) == 0)
+    if(*pte & PTE_C) {
+      pa0 = vmfault(pagetable, va0, 0);
+      if(pa0 == 0) {
+        return -1;
+      }
+    } else if ((*pte & PTE_W) == 0){
+      // forbid copyout over read-only user text pages.
       return -1;
+    }
       
     n = PGSIZE - (dstva - va0);
     if(n > len)
@@ -452,14 +465,36 @@ copyinstr(pagetable_t pagetable, char *dst, uint64 srcva, uint64 max)
 uint64
 vmfault(pagetable_t pagetable, uint64 va, int read)
 {
-  uint64 mem;
+  uint64 pa, mem;
+  pte_t *pte;
+  uint flags;
   struct proc *p = myproc();
 
   if (va >= p->sz)
     return 0;
   va = PGROUNDDOWN(va);
   if(ismapped(pagetable, va)) {
-    return 0;
+    if(read == 1){
+      return 0;
+    }
+    pte = walk(pagetable, va, 0);
+    pa = PTE2PA(*pte);
+    flags = PTE_FLAGS(*pte);
+    if(flags & PTE_C){
+      mem = (uint64) kalloc();
+      if(mem == 0){
+        return 0;
+      }
+      // remove cow symbol & add the write premisson back
+      flags = (flags & ~PTE_C) | PTE_W;
+      memmove((char*)mem, (char*)pa, PGSIZE);
+      // use this new mem space and flags to build pte
+      *pte = PA2PTE(mem) | flags;
+      kfree((void*)pa);
+      return mem;
+    } else {
+      return 0;
+    }
   }
   mem = (uint64) kalloc();
   if(mem == 0)

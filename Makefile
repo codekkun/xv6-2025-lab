@@ -88,6 +88,7 @@ LD = $(TOOLPREFIX)ld
 OBJCOPY = $(TOOLPREFIX)objcopy
 OBJDUMP = $(TOOLPREFIX)objdump
 
+CFLAGS = -Wall -Werror -O -fno-omit-frame-pointer -ggdb -gdwarf-2
 CFLAGS = -Wall -Werror -Wno-unknown-attributes -O -fno-omit-frame-pointer -ggdb -gdwarf-2
 
 ifdef LAB
@@ -213,6 +214,11 @@ UPROGS += \
 	$U/_secret
 endif
 
+ifeq ($(LAB),lock)
+UPROGS += \
+	$U/_stats
+endif
+
 ifeq ($(LAB),traps)
 UPROGS += \
 	$U/_call\
@@ -255,15 +261,12 @@ endif
 ifeq ($(LAB),lock)
 UPROGS += \
 	$U/_kalloctest\
-	$U/_stats\
-	$U/_rwlktest
+	$U/_bcachetest
 endif
 
 ifeq ($(LAB),fs)
 UPROGS += \
-	$U/_bigfile\
-	$U/_symlinktest\
-	$U/_symlink
+	$U/_bigfile
 endif
 
 
@@ -314,9 +317,6 @@ CPUS := 3
 endif
 ifeq ($(LAB),fs)
 CPUS := 1
-endif
-ifeq ($(LAB),lock)
-CPUS := 4
 endif
 
 FWDPORT1 = $(shell expr `id -u` % 5000 + 25999)
