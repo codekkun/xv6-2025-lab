@@ -9,8 +9,7 @@
 #include "riscv.h"
 #include "defs.h"
 
-void
-freerange(void *pa_start, void *pa_end);
+void freerange(void *pa_start, void *pa_end);
 
 extern char end[]; // first address after kernel.
                    // defined by kernel.ld.
@@ -22,25 +21,21 @@ struct run {
 struct {
   struct spinlock lock;
   struct run *freelist;
-} kmem[NCPU];
+} kmem;
 
 void
 kinit()
 {
-  for(int i = 0; i < NCPU; i++) {
-    char lockname[8];
-    snprintf(lockname, sizeof(lockname), "kmem%d", i);
-    initlock(&kmem[i].lock, lockname);
-  }
-  freerange(end, (void *)PHYSTOP);
+  initlock(&kmem.lock, "kmem");
+  freerange(end, (void*)PHYSTOP);
 }
 
 void
 freerange(void *pa_start, void *pa_end)
 {
   char *p;
-  p = (char *)PGROUNDUP((uint64)pa_start);
-  for(; p + PGSIZE <= (char *)pa_end; p += PGSIZE)
+  p = (char*)PGROUNDUP((uint64)pa_start);
+  for(; p + PGSIZE <= (char*)pa_end; p += PGSIZE)
     kfree(p);
 }
 
@@ -53,22 +48,18 @@ kfree(void *pa)
 {
   struct run *r;
 
-  if(((uint64)pa % PGSIZE) != 0 || (char *)pa < end || (uint64)pa >= PHYSTOP)
+  if(((uint64)pa % PGSIZE) != 0 || (char*)pa < end || (uint64)pa >= PHYSTOP)
     panic("kfree");
 
   // Fill with junk to catch dangling refs.
   memset(pa, 1, PGSIZE);
 
-  r = (struct run *)pa;
+  r = (struct run*)pa;
 
-  push_off();
-  int id = cpuid();
-  pop_off();
-
-  acquire(&kmem[id].lock);
-  r->next = kmem[id].freelist;
-  kmem[id].freelist = r;
-  release(&kmem[id].lock);
+  acquire(&kmem.lock);
+  r->next = kmem.freelist;
+  kmem.freelist = r;
+  release(&kmem.lock);
 }
 
 // Allocate one 4096-byte page of physical memory.
@@ -78,46 +69,14 @@ void *
 kalloc(void)
 {
   struct run *r;
-  struct run *steal;
 
-  push_off();
-  int id = cpuid();
-  pop_off();
-
-  acquire(&kmem[id].lock);
-  r = kmem[id].freelist;
-
-  if(r) {
-    kmem[id].freelist = r->next;
-    release(&kmem[id].lock);
-  } else {
-    release(&kmem[id].lock);
-    for(int i = 0; i < NCPU; i++) {
-      if(i == id) {
-        continue;
-      }
-
-      acquire(&kmem[i].lock);
-      if(kmem[i].freelist) {
-        steal = kmem[i].freelist;
-        kmem[i].freelist = 0;
-        release(&kmem[i].lock);
-
-        acquire(&kmem[id].lock);
-        kmem[id].freelist = steal;
-        r = kmem[id].freelist;
-        if(r) {
-          kmem[id].freelist = r->next;
-          release(&kmem[id].lock);
-        }
-
-        break;
-      }
-      release(&kmem[i].lock);
-    }
-  }
+  acquire(&kmem.lock);
+  r = kmem.freelist;
+  if(r)
+    kmem.freelist = r->next;
+  release(&kmem.lock);
 
   if(r)
-    memset((char *)r, 5, PGSIZE); // fill with junk
-  return (void *)r;
+    memset((char*)r, 5, PGSIZE); // fill with junk
+  return (void*)r;
 }
