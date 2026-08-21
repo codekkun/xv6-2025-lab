@@ -132,19 +132,6 @@ found:
     return 0;
   }
 
-  // Allocate a trapframe page.
-  if((p->save = (struct trapframe *)kalloc()) == 0){
-    freeproc(p);
-    release(&p->lock);
-    return 0;
-  }
-
-  // init the value for alarm
-  p->ticks = 0;
-  p->interval = 0;
-  p->handler = 0;
-  p->alarm_state = 0;
-
   // An empty user page table.
   p->pagetable = proc_pagetable(p);
   if(p->pagetable == 0){
@@ -171,9 +158,6 @@ freeproc(struct proc *p)
   if(p->trapframe)
     kfree((void*)p->trapframe);
   p->trapframe = 0;
-  if(p->save)
-    kfree((void*)p->save);
-  p->save = 0;
   if(p->pagetable)
     proc_freepagetable(p->pagetable, p->sz);
   p->pagetable = 0;
@@ -185,10 +169,6 @@ freeproc(struct proc *p)
   p->killed = 0;
   p->xstate = 0;
   p->state = UNUSED;
-  p->ticks = 0;
-  p->interval = 0;
-  p->handler = 0;
-  p->alarm_state = 0;
 }
 
 // Create a user page table for a given process, with no user memory,
@@ -292,6 +272,10 @@ kfork(void)
     return -1;
   }
   np->sz = p->sz;
+
+  // also copy the mask argument from the parent process
+  np->mask = p->mask;
+  safestrcpy(np->path, p->path, sizeof(p->path));
 
   // copy saved user registers.
   *(np->trapframe) = *(p->trapframe);

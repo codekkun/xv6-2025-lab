@@ -105,10 +105,7 @@ struct proc {
   struct inode *cwd;           // Current directory
   char name[16];               // Process name (debugging)
 
-  // alarm/interval
-  struct trapframe *save;
-  int ticks;
-  int interval;
-  int alarm_state;
-  void *handler;
+  // for sandbox command
+  int mask;                    // Integer mask argument for premission
+  char path[MAXPATH];          // Store the open/exec path
 };
